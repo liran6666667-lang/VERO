@@ -1,6 +1,6 @@
-# VERO 3.0
+## Mac 版
 
-**Apple 芯片 Mac 版** 使用同一套 3.0 界面和粒子强度条，通过本地 Core ML 引擎修复图片。
+**Apple 芯片 Mac 版** 通过本地 Core ML 引擎修复图片。
 安装、测试与重新构建请参阅 [macOS 说明](macOS/README.md)。
 
 ## Windows 版
