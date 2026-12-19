@@ -1,6 +1,7 @@
 """Image IO, metadata preservation, format conversion and non-overwriting saves."""
 
 from pathlib import Path
+import sys
 
 from PIL import Image, ImageOps
 
@@ -11,6 +12,13 @@ FORMATS = {
     "webp": ("WEBP", "webp"),
     "tiff": ("TIFF", "tif"),
 }
+
+
+if sys.platform == "darwin":
+    from pillow_heif import register_heif_opener
+    register_heif_opener()
+    INPUT_EXTS.update({".heic", ".heif"})
+    FORMATS["heic"] = ("HEIF", "heic")
 
 
 def is_supported(path) -> bool:

@@ -4,6 +4,8 @@ import io
 import math
 import random
 import time
+import sys
+import re
 from pathlib import Path
 
 from PIL import Image as PILImage, ImageFilter
@@ -24,7 +26,15 @@ from PySide6.QtWidgets import (
 )
 
 from . import models, motion, pipeline
-from .worker import Worker
+MAC = sys.platform == "darwin"
+if MAC:
+    from .mac_runtime import Worker
+else:
+    from .worker import Worker
+
+ACCELERATOR = "Core ML" if MAC else "DirectML"
+IMAGE_FILTER = ("图片 (*.jpg *.jpeg *.png *.webp *.bmp *.tif *.tiff *.heic *.heif)"
+                if MAC else "图片 (*.jpg *.jpeg *.png *.webp *.bmp *.tif *.tiff)")
 
 ASSETS = Path(__file__).resolve().parent / "assets"
 ICON = ASSETS / "vero.ico"
@@ -140,7 +150,7 @@ def install_focus_visibility(app):
 
 def qss() -> str:
     t = THEME
-    return f"""
+    sheet = f"""
 QMainWindow, QDialog {{ background: {t['bg']}; color: {t['fg']};
   font-family: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI";
   font-size: 10pt; }}
@@ -242,6 +252,12 @@ QPushButton#dialogOk {{ background: {t['accent']}; color: {t['accent_text']};
   border: none; border-radius: {UI_RADIUS}px; min-height: 16px; padding: 4px 12px;
   font-size: 10pt; font-weight: 600; }}
 """
+    if MAC:
+        # Windows Qt measures these point sizes at 96 DPI. Preserve the
+        # logical pixel dimensions of the original artwork on Retina.
+        sheet = re.sub(r'font-family: [^;]+;', 'font-family: "PingFang SC";', sheet)
+        sheet = re.sub(r'(\d+)pt', lambda m: f"{round(int(m[1]) * 4/3)}px", sheet)
+    return sheet
 
 
 def _label(text, obj=None):
@@ -878,12 +894,18 @@ class DropCard(QWidget):
         top = (h - block_h) / 2
         p.setPen(QColor(THEME["fg"]))
         f = p.font()
-        f.setPointSizeF(13.5)
+        if MAC:
+            f.setPixelSize(18)
+        else:
+            f.setPointSizeF(13.5)
         f.setWeight(QFont.Weight.DemiBold)
         p.setFont(f)
         p.drawText(QRectF(0, top, w, 30), Qt.AlignCenter, "打开一张图片")
         p.setPen(QColor(THEME["faint"]))
-        f.setPointSizeF(10)
+        if MAC:
+            f.setPixelSize(13)
+        else:
+            f.setPointSizeF(10)
         f.setWeight(QFont.Weight.Normal)
         p.setFont(f)
         p.drawText(QRectF(0, top + 32, w, 22), Qt.AlignCenter,
@@ -927,7 +949,7 @@ class DropZone(QWidget):
     def _pick(self):
         path, _ = QFileDialog.getOpenFileName(
             self, "选择图片", "",
-            "图片 (*.jpg *.jpeg *.png *.webp *.bmp *.tif *.tiff)")
+            IMAGE_FILTER)
         if path:
             self.files_dropped.emit([path])
 
@@ -1054,7 +1076,7 @@ class ComparisonView(QWidget):
         if crop.width() < 1 or crop.height() < 1:
             return
         if self._restore_state is None:
-            self._restore_state = (self._orig, self._result)
+            self._restore_state = self._edit_backup[:2]
         old_w = max(1, self._orig.width())
         old_h = max(1, self._orig.height())
         if self._result is not None:
@@ -1268,8 +1290,11 @@ class ComparisonView(QWidget):
             self._paint_edit(p, target)
             return
         if self._result:
-            p.drawPixmap(target, self._result, QRectF(self._result.rect()))
             div_x = self._pan.x() + self._orig.width() * self._div * self._zoom
+            p.save()
+            p.setClipRect(QRectF(div_x, target.top(), target.right() - div_x, target.height()))
+            p.drawPixmap(target, self._result, QRectF(self._result.rect()))
+            p.restore()
             p.save()
             p.setClipRect(QRectF(self._pan.x(), self._pan.y(),
                                  div_x - self._pan.x(), target.height()))
@@ -1398,7 +1423,12 @@ class ComparisonView(QWidget):
     def wheelEvent(self, e):
         if not self._orig or self._editing:
             return
-        if e.angleDelta().y() <= 0:
+        if MAC:
+            dy = e.pixelDelta().y() or e.angleDelta().y()
+            if not dy:
+                return
+            new_zoom = max(self._fit_zoom, min(16.0, self._zoom * 1.25 ** (max(-240, min(240, dy)) / 120)))
+        elif e.angleDelta().y() <= 0:
             new_zoom = max(self._fit_zoom, self._zoom * 0.8)
             if new_zoom >= self._zoom:
                 return
@@ -1648,6 +1678,8 @@ class RepairPanel(QWidget):
         self.scale = ThemedCombo()
         self.fmt = ThemedCombo()
         self.fmt.addItems(["PNG", "JPG", "WEBP", "TIFF"])
+        if MAC:
+            self.fmt.addItem("HEIC")
         self.fmt.setCurrentIndex(0)
 
         self.strength = ParticleSlider()
@@ -1809,6 +1841,8 @@ class RepairPanel(QWidget):
         self.model.clear()
         for m in models.CATALOG:
             ready = models.is_ready(m)
+            if MAC and not ready:
+                continue
             label = m["name"] if ready else f"{m['name']} · 未下载"
             self.model.addItem(QIcon(str(models.icon_path(m))), label, m["id"])
             item = self.model.model().item(self.model.count() - 1)
@@ -1838,7 +1872,7 @@ class RepairPanel(QWidget):
             "model_id": self.model.currentData(),
             "scale": self.scale.currentData(),
             "strength": self.strength.percent() / 100.0,
-            "fmt": ["png", "jpg", "webp", "tiff"][self.fmt.currentIndex()],
+            "fmt": ["png", "jpg", "webp", "tiff", "heic"][self.fmt.currentIndex()],
             "out_dir": self._out_dir,
             "tile": tile,
             "margin": 16,
@@ -1876,7 +1910,7 @@ class SettingsPanel(QWidget):
         alay.addWidget(theme_bar)
 
         self.device = ThemedCombo()
-        self.device.addItem("DirectML", "dml")
+        self.device.addItem(ACCELERATOR, "dml")
         self.device.addItem("CPU", "cpu")
         if not hw["dml_available"]:
             self.device.model().item(0).setEnabled(False)
@@ -1904,7 +1938,7 @@ class SettingsPanel(QWidget):
         mrow.addWidget(self.mem_off_btn)
         hint = _label("若出现修复中显存不足、报错、闪退，请开启此功能", "hint")
         hint.setWordWrap(True)
-        hint2 = _label("【显存优化】开启后，性能模式AI效果将减半", "hint")
+        hint2 = _label("开启后按行分块读取，降低统一内存占用。" if MAC else "【显存优化】开启后，性能模式AI效果将减半", "hint")
         hint2.setWordWrap(True)
         perf = QWidget()
         pf = QVBoxLayout(perf)
@@ -1929,7 +1963,7 @@ class SettingsPanel(QWidget):
                 block += f"\n驱动 {g['driver']}"
             gpu_blocks.append(block)
         gpu_text = "\n\n".join(gpu_blocks) or "未检测到独立显卡"
-        backend_text = "DirectML / CPU" if hw["dml_available"] else "CPU"
+        backend_text = ACCELERATOR + " / CPU" if hw["dml_available"] else "CPU"
         hardware = QGroupBox("硬件信息")
         hardware.setObjectName("hwGroup")
         hl = QVBoxLayout(hardware)
@@ -2287,30 +2321,34 @@ class WorkspacePanel(QWidget):
 
     def show_original(self, path):
         try:
-            im = pipeline.load_image(path).convert("RGB")
-        except Exception:
-            return
+            im = pipeline.load_image(path).convert("RGBA" if MAC else "RGB")
+            size = Path(path).stat().st_size
+        except Exception as exc:
+            _message(self, f"图片读取失败：{exc}")
+            return False
         w, h = im.size
         self.last_size = (w, h)
         self._display_name = Path(path).name
-        data = im.tobytes("raw", "RGB")
-        qimg = QImage(data, w, h, w * 3, QImage.Format_RGB888).copy()
+        data = im.tobytes()
+        qimg = QImage(data, w, h, w * (4 if MAC else 3),
+                      QImage.Format_RGBA8888 if MAC else QImage.Format_RGB888).copy()
         self.view.set_original(QPixmap.fromImage(qimg))
         self.stack.setCurrentWidget(self.view)
         self._set_loaded(True)
         QTimer.singleShot(0, self.view.fit)
-        size = Path(path).stat().st_size
         self.info.setText(f"{Path(path).name} · {w}×{h} · {size/1e6:.2f} MB")
         self.info.setVisible(True)
+        return True
 
     def show_result(self, path):
         try:
-            im = pipeline.load_image(path).convert("RGB")
+            im = pipeline.load_image(path).convert("RGBA" if MAC else "RGB")
         except Exception:
             return
         w, h = im.size
-        data = im.tobytes("raw", "RGB")
-        qimg = QImage(data, w, h, w * 3, QImage.Format_RGB888).copy()
+        data = im.tobytes()
+        qimg = QImage(data, w, h, w * (4 if MAC else 3),
+                      QImage.Format_RGBA8888 if MAC else QImage.Format_RGB888).copy()
         self.view.set_result(QPixmap.fromImage(qimg))
 
 
@@ -2379,9 +2417,12 @@ class MainWindow(QMainWindow):
         self._edited_source = None
         self.editing = False
         self.setWindowTitle("VERO")
-        self.setMinimumSize(1120, 780)
+        self.setMinimumSize(1000 if MAC else 1120, 580 if MAC else 780)
         self.setAcceptDrops(True)
         self.resize(1360, 860)
+        if MAC and self.screen():
+            area = self.screen().availableGeometry()
+            self.resize(min(1360, area.width()), min(860, area.height() - 34))
 
         self.workspace = WorkspacePanel()
         self.workspace.drop.files_dropped.connect(self.add_files)
@@ -2447,7 +2488,17 @@ class MainWindow(QMainWindow):
         left.addSpacing(6)
         left.addLayout(nav_wrap)
         left.addSpacing(2)
-        left.addWidget(self.stack, 1)
+        if MAC:
+            from PySide6.QtWidgets import QScrollArea
+            scroll = QScrollArea()
+            scroll.setFrameShape(QFrame.NoFrame)
+            scroll.setWidgetResizable(True)
+            scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+            scroll.setStyleSheet("QScrollArea, QScrollArea > QWidget > QWidget { background: transparent; }")
+            scroll.setWidget(self.stack)
+            left.addWidget(scroll, 1)
+        else:
+            left.addWidget(self.stack, 1)
         left.addWidget(self.chip)
         self.left_panel = QWidget()
         self.left_panel.setObjectName("sideBar")
@@ -2479,7 +2530,7 @@ class MainWindow(QMainWindow):
         if self.backend == "dml":
             gpu = self.hw["gpus"][0]["name"] if self.hw["gpus"] else "GPU"
             short = gpu.replace("AMD ", "").replace("Radeon ", "")[:24]
-            self.chip.setText(f"{short} · DirectML")
+            self.chip.setText(f"{short} · {ACCELERATOR}")
         else:
             self.chip.setText("CPU 模式")
 
@@ -2541,18 +2592,17 @@ class MainWindow(QMainWindow):
         if self.worker is not None or self.editing:
             return
         path = next((p for p in paths if pipeline.is_supported(p)), None)
-        if path:
+        if path and self.show_original(path):
             self._edited_source = None
             self._last_result = None
             self.repair.start.setEnabled(True)
-            self.show_original(path)
             self._match_output_format(path)
 
     def _match_output_format(self, path):
         ext = Path(path).suffix.lower()
         name = {".png": "PNG", ".jpg": "JPG", ".jpeg": "JPG",
                 ".webp": "WEBP", ".tif": "TIFF", ".tiff": "TIFF",
-                ".bmp": "PNG"}.get(ext)
+                ".bmp": "PNG", ".heic": "HEIC", ".heif": "HEIC"}.get(ext)
         if name:
             idx = self.repair.fmt.findText(name)
             if idx >= 0:
@@ -2563,16 +2613,18 @@ class MainWindow(QMainWindow):
             return
         path, _ = QFileDialog.getOpenFileName(
             self, "选择图片", "",
-            "图片 (*.jpg *.jpeg *.png *.webp *.bmp *.tif *.tiff)")
+            IMAGE_FILTER)
         if not path:
             return
         self.add_files([path])
 
     def show_original(self, path):
+        if not self.workspace.show_original(path):
+            return False
         self.current = path
-        self.workspace.show_original(path)
         if self.workspace.last_size:
             self.repair.set_source_size(*self.workspace.last_size)
+        return True
 
     def undo_image(self):
         if self.worker is not None or self.editing:
@@ -2585,7 +2637,7 @@ class MainWindow(QMainWindow):
         self.repair.start.setEnabled(False)
 
     def start(self):
-        if self.editing:
+        if self.editing or self.worker is not None:
             return
         if not self.current:
             _message(self, "请先导入图片。")
@@ -2640,6 +2692,8 @@ class MainWindow(QMainWindow):
         _message(self, msg)
 
     def _on_finished(self):
+        if MAC and self.worker:
+            self.worker.deleteLater()
         self.worker = None
         completed = not self._cancelled_run and self._last_result is not None
         self.repair.setEnabled(True)
@@ -2650,6 +2704,13 @@ class MainWindow(QMainWindow):
         self.workspace.edit_btn.setEnabled(not completed)
         self.workspace.restore_btn.setEnabled(True)
         self.workspace.end_progress()
+        if MAC:
+            self._cancelled_run = False
+            self._run_output = None
+            self.repair.start.setEnabled(bool(self.current))
+            if getattr(self, "_closing", False):
+                QTimer.singleShot(0, self.close)
+            return
         if self._cancelled_run:
             self._cancelled_run = False
             if self._run_output:
@@ -2676,6 +2737,12 @@ class MainWindow(QMainWindow):
         self._save_result_preview()
 
     def _save_result_preview(self):
+        if MAC:
+            # An edit is a new source. Never overwrite a previous export.
+            self.workspace.view._result = None
+            self._last_result = None
+            self.repair.start.setEnabled(bool(self.current))
+            return
         if self._last_result and self.workspace.view._result is not None:
             fmt = {
                 ".png": "png", ".jpg": "jpg", ".jpeg": "jpg",
@@ -2699,6 +2766,10 @@ class MainWindow(QMainWindow):
     def closeEvent(self, e):
         if self.worker:
             self.worker.cancel()
+            if MAC:
+                self._closing = True
+                e.ignore()
+                return
             self.worker.wait(3000)
         e.accept()
 

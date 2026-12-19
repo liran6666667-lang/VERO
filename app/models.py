@@ -1,5 +1,6 @@
 """Model catalog and readiness checks."""
 
+import sys
 from .paths import app_root
 
 MODELS_DIR = app_root() / "models"
@@ -25,6 +26,10 @@ CATALOG = [
 ]
 
 
+if sys.platform == "darwin":
+    CATALOG.append({"id": "quick", "name": "VERO 快速增强", "scale": 4})
+
+
 def by_id(model_id):
     return next((m for m in CATALOG if m["id"] == model_id), None)
 
@@ -38,10 +43,15 @@ def face_detector_path():
 
 
 def icon_path(model):
+    if model["id"] == "quick":
+        return MODEL_ICONS_DIR / "realesrgan-x4plus.png"
     return MODEL_ICONS_DIR / f"{model['id']}.png"
 
 
 def is_ready(model):
+    if sys.platform == "darwin":
+        from .mac_runtime import ready
+        return ready(model)
     if not onnx_path(model).exists():
         return False
     return not model.get("face") or face_detector_path().exists()

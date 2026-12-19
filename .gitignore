@@ -18,3 +18,8 @@ build/VERO/
 
 *.onnx
 *.pth
+
+# macOS AppleDouble metadata on external disks
+._*
+*.mlmodelc/
+*.mlpackage/

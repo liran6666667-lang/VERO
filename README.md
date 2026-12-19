@@ -1,5 +1,10 @@
 # VERO 3.0
 
+**Apple 芯片 Mac 版** 使用同一套 3.0 界面和粒子强度条，通过本地 Core ML 引擎修复图片。
+安装、测试与重新构建请参阅 [macOS 说明](macOS/README.md)。
+
+## Windows 版
+
 VERO 是面向 Windows 10/11 的本地 AI 图片修复与画质增强软件。图片不会上传到
 云端，推理使用本机 CPU、DirectML 或 ONNX Runtime 后端。
 

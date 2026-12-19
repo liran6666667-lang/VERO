@@ -14,6 +14,8 @@ def app_root() -> Path:
 
 def user_dir() -> Path:
     base = os.environ.get("LOCALAPPDATA") or tempfile.gettempdir()
+    if sys.platform == "darwin":
+        base = Path.home() / "Library" / "Caches"
     path = Path(base) / "VERO"
     try:
         path.mkdir(parents=True, exist_ok=True)
